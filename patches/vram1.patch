@@ -1,0 +1,542 @@
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index 6224ada6effc4cb5e5cbae675180d788b84fd95b..bdb32b320dc556179089dff678ad816417e22f67 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -102,7 +102,8 @@ if(NOT APPLE)
+     find_program(SPEKTRALAB_GLSLANG NAMES glslangValidator glslang
+         HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+ 
+-    if(SPEKTRALAB_VULKAN_HEADERS AND SPEKTRALAB_GLSLANG)
++    set(SPEKTRALAB_PREBUILT_SPIRV_DIR "" CACHE PATH "Directory containing the shipped Vulkan .spv files")
++    if(SPEKTRALAB_VULKAN_HEADERS AND (SPEKTRALAB_GLSLANG OR SPEKTRALAB_PREBUILT_SPIRV_DIR))
+         # volk, compiled once as C, with the platform's loader name built in.
+         add_library(spk_volk STATIC third_party/volk/volk.c)
+         set_target_properties(spk_volk PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE C)
+@@ -135,13 +136,25 @@ if(NOT APPLE)
+         foreach(kernel ${SPEKTRALAB_VULKAN_KERNELS})
+             set(shader "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan/${kernel}.comp")
+             set(spirv "${vulkan_shader_dir}/${kernel}.spv")
+-            add_custom_command(OUTPUT "${spirv}"
+-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_shader_dir}"
+-                COMMAND "${SPEKTRALAB_GLSLANG}" -V --target-env vulkan1.0
+-                        "-I${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan"
+-                        -o "${spirv}" "${shader}"
+-                DEPENDS "${shader}" ${vulkan_includes}
+-                VERBATIM)
++            if(SPEKTRALAB_PREBUILT_SPIRV_DIR)
++                set(prebuilt "${SPEKTRALAB_PREBUILT_SPIRV_DIR}/${kernel}.spv")
++                if(NOT EXISTS "${prebuilt}")
++                    message(FATAL_ERROR "Missing prebuilt Vulkan shader: ${prebuilt}")
++                endif()
++                add_custom_command(OUTPUT "${spirv}"
++                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_shader_dir}"
++                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${prebuilt}" "${spirv}"
++                    DEPENDS "${prebuilt}"
++                    VERBATIM)
++            else()
++                add_custom_command(OUTPUT "${spirv}"
++                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_shader_dir}"
++                    COMMAND "${SPEKTRALAB_GLSLANG}" -V --target-env vulkan1.0
++                            "-I${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan"
++                            -o "${spirv}" "${shader}"
++                    DEPENDS "${shader}" ${vulkan_includes}
++                    VERBATIM)
++            endif()
+             list(APPEND vulkan_spirv "${spirv}")
+         endforeach()
+         set(SPEKTRALAB_VULKAN_SPIRV ${vulkan_spirv} CACHE INTERNAL "")
+@@ -375,7 +388,7 @@ if(NOT APPLE)
+         endif()
+     else()
+         if(SPEKTRALAB_REQUIRE_VULKAN)
+-            message(FATAL_ERROR "Vulkan headers (engine/setup-deps.sh) and glslangValidator are required for this build")
++            message(FATAL_ERROR "Vulkan headers and either glslangValidator or SPEKTRALAB_PREBUILT_SPIRV_DIR are required for this build")
+         endif()
+         message(STATUS "Vulkan headers or glslangValidator missing; building portable core only")
+     endif()
+diff --git a/engine/build-windows.ps1 b/engine/build-windows.ps1
+index 9e005c6967a5dd20aa9ae2352c145a628f6ed2bd..fe337178ea75d87f4cefb243c6bf3331d93499e3 100644
+--- a/engine/build-windows.ps1
++++ b/engine/build-windows.ps1
+@@ -112,7 +112,7 @@ try {
+         $configureArguments += "-DSPEKTRALAB_LENS_PREFIX=$($LensPrefix.Replace('\', '/'))"
+     }
+     if ($NativeRaw) {
+-        if (-not $LibRawSourceDirectory) { $LibRawSourceDirectory = Join-Path $dependencyDirectory 'LibRaw-0.22.2' }
++        if (-not $LibRawSourceDirectory) { $LibRawSourceDirectory = Join-Path $dependencyDirectory 'LibRaw-4ebe3c74767b979d35736d8de029a9ccf594acd3' }
+         if (-not (Test-Path -LiteralPath (Join-Path $LibRawSourceDirectory 'libraw\libraw.h'))) {
+             throw 'LibRaw is missing; run engine/setup-libraw.ps1 first.'
+         }
+diff --git a/engine/cmake/LibRaw.cmake b/engine/cmake/LibRaw.cmake
+index 4f4f29c60775e1b7f2b58425db13e9cb02463ac2..68ccf8ebcc7111dc23a96fc2bd7acf6687e3bd0e 100644
+--- a/engine/cmake/LibRaw.cmake
++++ b/engine/cmake/LibRaw.cmake
+@@ -1,14 +1,15 @@
+ # Pinned standalone LibRaw build; no download or Python at configure/runtime.
+-set(SPEKTRALAB_LIBRAW_SOURCE "${SPEKTRALAB_DEPS_DIR}/LibRaw-0.22.2" CACHE PATH "Extracted official LibRaw 0.22.2 source")
++set(SPEKTRALAB_LIBRAW_SOURCE "${SPEKTRALAB_DEPS_DIR}/LibRaw-4ebe3c74767b979d35736d8de029a9ccf594acd3" CACHE PATH "Extracted official LibRaw 0.23.0 (202611) source")
+ if(NOT EXISTS "${SPEKTRALAB_LIBRAW_SOURCE}/libraw/libraw.h")
+-    message(FATAL_ERROR "Native RAW requires LibRaw 0.22.2; run engine/setup-libraw.ps1 (Windows) or engine/setup-libraw.sh (POSIX) and set SPEKTRALAB_LIBRAW_SOURCE")
++    message(FATAL_ERROR "Native RAW requires LibRaw 0.23.0 (202611); run engine/setup-libraw.ps1 (Windows) or engine/setup-libraw.sh (POSIX) and set SPEKTRALAB_LIBRAW_SOURCE")
+ endif()
+ file(STRINGS "${SPEKTRALAB_LIBRAW_SOURCE}/libraw/libraw_version.h" libraw_version REGEX "^#define LIBRAW_(MAJOR|MINOR|PATCH)_VERSION")
+ list(FIND libraw_version "#define LIBRAW_MAJOR_VERSION 0" libraw_major)
+-list(FIND libraw_version "#define LIBRAW_MINOR_VERSION 22" libraw_minor)
+-list(FIND libraw_version "#define LIBRAW_PATCH_VERSION 2" libraw_patch)
+-if(libraw_major EQUAL -1 OR libraw_minor EQUAL -1 OR libraw_patch EQUAL -1)
+-    message(FATAL_ERROR "This RAW integration is validated with LibRaw 0.22.2 only")
++list(FIND libraw_version "#define LIBRAW_MINOR_VERSION 23" libraw_minor)
++list(FIND libraw_version "#define LIBRAW_PATCH_VERSION 0" libraw_patch)
++file(STRINGS "${SPEKTRALAB_LIBRAW_SOURCE}/libraw/libraw_version.h" libraw_snapshot REGEX "^#define LIBRAW_VERSION_TAIL Snapshot202611$")
++if(NOT libraw_snapshot OR libraw_major EQUAL -1 OR libraw_minor EQUAL -1 OR libraw_patch EQUAL -1)
++    message(FATAL_ERROR "This RAW integration is validated with LibRaw 0.23.0 (202611) only")
+ endif()
+ file(GLOB_RECURSE libraw_sources CONFIGURE_DEPENDS "${SPEKTRALAB_LIBRAW_SOURCE}/src/*.cpp")
+ # *_ph.cpp are replacement placeholders for LibRaw's no-postprocessing build,
+@@ -43,7 +44,7 @@ if(SPEKTRALAB_LIBRAW_OPENMP)
+     if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+         target_link_options(spk_libraw INTERFACE -fopenmp)
+     endif()
+-    # LibRaw 0.22.2 intentionally disables OpenMP for non-MSVC Windows
++    # LibRaw 0.23.0 (202611) intentionally disables OpenMP for non-MSVC Windows
+     # compilers unless explicitly opted in. PUBLIC keeps its inline allocator
+     # definitions identical in the library and all consumers of libraw.h.
+     if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+diff --git a/engine/host/main.cpp b/engine/host/main.cpp
+index 853927330005e806402e3eb667718cfa0971c9cd..b639ee8ffb20416d13c796be2b40c7ebf3efe0b4 100644
+--- a/engine/host/main.cpp
++++ b/engine/host/main.cpp
+@@ -49,7 +49,7 @@
+ #include "pipeline/view.hpp"
+ 
+ #ifndef SPEKTRALAB_HOST_VERSION
+-#define SPEKTRALAB_HOST_VERSION "0.1.0"
++#define SPEKTRALAB_HOST_VERSION "0.1.0+libraw.202611+vram1"
+ #endif
+ 
+ using spk::Json;
+@@ -1233,6 +1233,7 @@ Json m_export_frame(const Request& q, std::vector<uint8_t>* proof_payload = null
+     if (cineon) { view_params.set("color_space", str("prophoto")); view_params.set("long_edge", number(0)); }
+     auto req = view_request(view_params, true);
+     req.cineon = cineon;
++    req.log_export_budget = g_log_level >= 2 && proof_payload == nullptr;
+     req.output_channels = 3;
+     req.rgba16 = cineon || format == "tiff16";
+     if (proof_payload) {
+diff --git a/engine/setup-libraw.ps1 b/engine/setup-libraw.ps1
+index 21f2973b51c5d0d69bbfb8391c198015ce104745..3cf1dd16659cf6a236855d9536bdc96e1ceff43b 100644
+--- a/engine/setup-libraw.ps1
++++ b/engine/setup-libraw.ps1
+@@ -4,10 +4,10 @@ param([string]$DependencyDirectory = (Join-Path $PSScriptRoot '..\..\deps'))
+ $ErrorActionPreference = 'Stop'
+ $DependencyDirectory = [IO.Path]::GetFullPath($DependencyDirectory)
+ New-Item -ItemType Directory -Path $DependencyDirectory -Force | Out-Null
+-$archive = Join-Path $DependencyDirectory 'LibRaw-0.22.2.zip'
+-$source = Join-Path $DependencyDirectory 'LibRaw-0.22.2'
+-$url = 'https://codeload.github.com/LibRaw/LibRaw/zip/refs/tags/0.22.2'
+-$expected = '02275a04cf0d1477ab9fd7ee231ddea59e7b14497458da6e3ba957517d6655c7'
++$archive = Join-Path $DependencyDirectory 'LibRaw-4ebe3c74767b979d35736d8de029a9ccf594acd3.zip'
++$source = Join-Path $DependencyDirectory 'LibRaw-4ebe3c74767b979d35736d8de029a9ccf594acd3'
++$url = 'https://codeload.github.com/LibRaw/LibRaw/zip/4ebe3c74767b979d35736d8de029a9ccf594acd3'
++$expected = 'e379449afac22e915d17bb83b1a691066935dd1ba8a749dc22180c77bec9a7e8'
+ if (-not (Test-Path -LiteralPath $archive)) { Invoke-WebRequest -Uri $url -OutFile $archive }
+ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+     throw 'LibRaw archive checksum mismatch; existing files were not extracted or changed.'
+@@ -42,4 +42,4 @@ try {
+     }
+ } finally { $zip.Dispose() }
+ if (-not (Test-Path -LiteralPath $source)) { [IO.Compression.ZipFile]::ExtractToDirectory($archive, $DependencyDirectory) }
+-Write-Output "LibRaw 0.22.2: $source (archive SHA256 and existing source verified)."
++Write-Output "LibRaw 0.23.0 (202611): $source (archive SHA256 and existing source verified)."
+diff --git a/engine/setup-libraw.sh b/engine/setup-libraw.sh
+index f5b8523f000cdb16a949cce8c22b70f103f4b41f..d0b7d2d5ddf5a5f6033bd132ae562cd9ce7dad82 100644
+--- a/engine/setup-libraw.sh
++++ b/engine/setup-libraw.sh
+@@ -2,13 +2,13 @@
+ # setup-libraw.sh -- the POSIX twin of setup-libraw.ps1.
+ #
+ # Fetches the one LibRaw release the native RAW path is validated against
+-# (0.22.2) into a gitignored dependency directory, and verifies it before it
++# (0.23.0 Snapshot202611) into a gitignored dependency directory, and verifies it before it
+ # is used:
+ #
+ #   1. the release zip from codeload.github.com, checked against the same
+ #      SHA-256 setup-libraw.ps1 pins, before anything is extracted; or, when
+ #      that host is unreachable (some egress proxies refuse it),
+-#   2. a shallow `git clone` of the 0.22.2 tag, checked against the tag's
++#   2. a shallow fetch of the pinned revision, checked against its
+ #      commit id *and* its tree id -- a content hash over every file -- so a
+ #      moved tag or a different tree is refused exactly as a bad zip is.
+ #
+@@ -25,14 +25,14 @@ deps="${1:-$here/../build/deps}"
+ mkdir -p "$deps"
+ deps="$(cd "$deps" && pwd)"
+ 
+-version=0.22.2
+-url="https://codeload.github.com/LibRaw/LibRaw/zip/refs/tags/$version"
+-zip_sha256=02275a04cf0d1477ab9fd7ee231ddea59e7b14497458da6e3ba957517d6655c7
++version=202611
++zip_sha256=e379449afac22e915d17bb83b1a691066935dd1ba8a749dc22180c77bec9a7e8
+ git_url="https://github.com/LibRaw/LibRaw.git"
+-git_commit=b93f6e45c194f5df9b02a43b1af9a54b4f41f33f
+-git_tree=0fd7d10c62714db90d9fa922230916a030c2d6d3
+-archive="$deps/LibRaw-$version.zip"
+-source="$deps/LibRaw-$version"
++git_commit=4ebe3c74767b979d35736d8de029a9ccf594acd3
++git_tree=23c0be6c186f5c8d5a4940a7443ed6787ace3a1b
++url="https://codeload.github.com/LibRaw/LibRaw/zip/$git_commit"
++archive="$deps/LibRaw-$git_commit.zip"
++source="$deps/LibRaw-$git_commit"
+ 
+ verify_git_tree() {   # $1 = a checkout; succeeds only on the pinned commit+tree, clean
+   local dir="$1"
+@@ -90,7 +90,7 @@ if [[ -f "$archive" ]]; then
+     echo "LibRaw archive checksum mismatch ($actual); nothing was extracted or changed." >&2
+     exit 1
+   fi
+-  python3 - "$archive" "$deps" "$version" <<'PY'
++  python3 - "$archive" "$deps" "$git_commit" <<'PY'
+ import os, sys, zipfile
+ archive, deps, version = sys.argv[1:]
+ z = zipfile.ZipFile(archive)
+@@ -105,7 +105,9 @@ else
+   echo "codeload.github.com unreachable; falling back to a pinned git clone." >&2
+   tmp="$source.partial"
+   rm -rf "$tmp"
+-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$version" "$git_url" "$tmp"
++  git init -q "$tmp"
++  git -C "$tmp" fetch -q --depth 1 "$git_url" "$git_commit"
++  git -C "$tmp" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+   if ! verify_git_tree "$tmp"; then
+     rm -rf "$tmp"
+     echo "LibRaw git clone does not match the pinned commit $git_commit / tree $git_tree." >&2
+diff --git a/engine/src/gpu/gpu.hpp b/engine/src/gpu/gpu.hpp
+index 17eab8d23894ca29a4b03dece3797c5dcb484929..17f73a77650e11b60e46d1b835b5b68d54260406 100644
+--- a/engine/src/gpu/gpu.hpp
++++ b/engine/src/gpu/gpu.hpp
+@@ -235,6 +235,11 @@ public:
+     // A UI uses this to auto-size the preview and to pick a sensible memory
+     // budget for the session, so it is cheap and always safe to call.
+     virtual size_t device_memory_bytes() const = 0;
++    struct MemoryBudget {
++        size_t budget = 0;
++        size_t usage = 0;
++    };
++    virtual MemoryBudget device_memory_budget() const { return {}; }
+ 
+     // "discrete", "integrated" or "cpu" — the Vulkan device type mapped to a
+     // stable string, so the UI can label the adapter without inventing a list.
+diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
+index 60117051d52d4a3f0717d3c8fe869253b3e63dc2..c4988d76351ae83c38adeaade5f8b7129ae6e53c 100644
+--- a/engine/src/gpu/vulkan_gpu.cpp
++++ b/engine/src/gpu/vulkan_gpu.cpp
+@@ -171,11 +171,32 @@ public:
+         VkApplicationInfo app{};
+         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+         app.pApplicationName = "SpektraLab headless";
+-        app.apiVersion = VK_API_VERSION_1_0;
++        app.apiVersion = volkGetInstanceVersion() >= VK_API_VERSION_1_1
++            ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0;
++        const char* properties2_extension = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
++        uint32_t instance_extension_count = 0;
++        bool khr_properties2 = false;
++        if (vkEnumerateInstanceExtensionProperties(nullptr, &instance_extension_count, nullptr) == VK_SUCCESS) {
++            std::vector<VkExtensionProperties> extensions(instance_extension_count);
++            if (vkEnumerateInstanceExtensionProperties(nullptr, &instance_extension_count, extensions.data()) == VK_SUCCESS)
++                for (const auto& ext : extensions)
++                    khr_properties2 |= std::strcmp(ext.extensionName, properties2_extension) == 0;
++        }
+         VkInstanceCreateInfo create{};
+         create.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+         create.pApplicationInfo = &app;
++        if (khr_properties2) {
++            create.enabledExtensionCount = 1;
++            create.ppEnabledExtensionNames = &properties2_extension;
++        }
+         VkResult result = vkCreateInstance(&create, nullptr, &instance_);
++        if (result == VK_ERROR_INCOMPATIBLE_DRIVER || result == VK_ERROR_EXTENSION_NOT_PRESENT) {
++            app.apiVersion = VK_API_VERSION_1_0;
++            khr_properties2 = false;
++            create.enabledExtensionCount = 0;
++            create.ppEnabledExtensionNames = nullptr;
++            result = vkCreateInstance(&create, nullptr, &instance_);
++        }
+         if (result != VK_SUCCESS) { error = vk_error("vkCreateInstance", result); return false; }
+         // Instance-level loading only: every device function then goes through
+         // the loader's trampolines, which dispatch on the handle. That keeps
+@@ -239,6 +260,31 @@ public:
+             return false;
+         }
+         vkGetPhysicalDeviceMemoryProperties(physical_, &memory_properties_);
++        for (uint32_t i = 0; i < memory_properties_.memoryHeapCount; ++i) {
++            const auto& heap = memory_properties_.memoryHeaps[i];
++            if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && heap.size > device_heap_bytes_) {
++                device_heap_index_ = i;
++                device_heap_bytes_ = size_t(heap.size);
++            }
++        }
++
++        // This is a physical-device property query and does not enable a device feature.
++        if (device_heap_bytes_ && app.apiVersion >= VK_API_VERSION_1_1 &&
++            properties_.apiVersion >= VK_API_VERSION_1_1)
++            query_memory_properties_ = vkGetPhysicalDeviceMemoryProperties2;
++        if (device_heap_bytes_ && !query_memory_properties_ && khr_properties2)
++            query_memory_properties_ = vkGetPhysicalDeviceMemoryProperties2KHR;
++        if (query_memory_properties_) {
++            uint32_t count = 0;
++            bool supported = false;
++            if (vkEnumerateDeviceExtensionProperties(physical_, nullptr, &count, nullptr) == VK_SUCCESS) {
++                std::vector<VkExtensionProperties> extensions(count);
++                if (vkEnumerateDeviceExtensionProperties(physical_, nullptr, &count, extensions.data()) == VK_SUCCESS)
++                    for (const auto& ext : extensions)
++                        supported |= std::strcmp(ext.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
++            }
++            if (!supported) query_memory_properties_ = nullptr;
++        }
+ 
+         const float priority = 1.0f;
+         VkDeviceQueueCreateInfo queue_create{};
+@@ -265,16 +311,19 @@ public:
+ 
+     std::string device_name() const override { return properties_.deviceName; }
+ 
+-    size_t device_memory_bytes() const override {
+-        // Largest device-local heap: the budget the driver actually offers for
+-        // compute planes. Shared-memory adapters may report no device-local
+-        // heap, in which case 0 tells the UI "one pooled heap, nothing to cap".
+-        size_t largest = 0;
+-        for (uint32_t i = 0; i < memory_properties_.memoryHeapCount; ++i) {
+-            if (memory_properties_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+-                largest = std::max(largest, size_t(memory_properties_.memoryHeaps[i].size));
+-        }
+-        return largest;
++    size_t device_memory_bytes() const override { return device_heap_bytes_; }
++
++    MemoryBudget device_memory_budget() const override {
++        if (!query_memory_properties_) return {};
++        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
++        budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
++        VkPhysicalDeviceMemoryProperties2 properties{};
++        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++        properties.pNext = &budget;
++        query_memory_properties_(physical_, &properties);
++        if (device_heap_index_ >= properties.memoryProperties.memoryHeapCount) return {};
++        const auto limit = std::min(VkDeviceSize(device_heap_bytes_), budget.heapBudget[device_heap_index_]);
++        return limit ? MemoryBudget{size_t(limit), size_t(budget.heapUsage[device_heap_index_])} : MemoryBudget{};
+     }
+ 
+     std::string device_type() const override {
+@@ -1164,6 +1213,9 @@ private:
+     bool math_checked_ = false;
+     std::string math_detail_;
+     VkPhysicalDeviceMemoryProperties memory_properties_{};
++    PFN_vkGetPhysicalDeviceMemoryProperties2 query_memory_properties_ = nullptr;
++    uint32_t device_heap_index_ = 0;
++    size_t device_heap_bytes_ = 0;
+     VkDevice device_ = VK_NULL_HANDLE;
+     VkQueue queue_ = VK_NULL_HANDLE;
+     uint32_t queue_family_ = 0;
+diff --git a/engine/src/io/raw_decoder.cpp b/engine/src/io/raw_decoder.cpp
+index 54282f969d095ccbaa9e54ff18dcf7e8bb6f78fb..ace5850d099d3ad09f77b66f89f0f1e6f040ea6e 100644
+--- a/engine/src/io/raw_decoder.cpp
++++ b/engine/src/io/raw_decoder.cpp
+@@ -86,20 +86,6 @@ bool libraw_ok(int status, const char* stage, std::string& error) {
+     return false;
+ }
+ 
+-bool supported_compression(LibRaw& raw, std::string& error) {
+-    const char* decoder = raw.unpack_function_name();
+-    if (decoder && std::strstr(decoder, "nikon_he_load_raw") != nullptr) {
+-        const auto& model = raw.imgdata.idata.model;
+-        error = "RAW unpack (" +
+-            std::string(std::begin(model), std::find(std::begin(model), std::end(model), '\0')) +
+-            "): Nikon HE/HE* compression is not supported by bundled LibRaw " +
+-            LibRaw::version() +
+-            "; use a lossless-compressed NEF or externally converted RAW DNG";
+-        return false;
+-    }
+-    return true;
+-}
+-
+ void configure_compatible(libraw_output_params_t& params) {
+     params.user_qual = 3;  // AHD (LibRaw still selects its native X-Trans path).
+     params.half_size = 0;
+@@ -323,7 +309,6 @@ bool decode_raw_compatible(const std::filesystem::path& source, const std::array
+         const int open_status = raw->open_file(source.c_str());
+         decoded.timings.open_ms = elapsed_ms(start);
+         if (!libraw_ok(open_status, "RAW open", error)) return false;
+-        if (!supported_compression(*raw, error)) return false;
+ 
+         start = Clock::now();
+         const int unpack_status = raw->unpack();
+@@ -449,7 +434,6 @@ bool decode_raw_headroom(const std::filesystem::path& source, const std::array<f
+         const int open_status = raw->open_file(source.c_str());
+         decoded.timings.open_ms = elapsed_ms(start);
+         if (!libraw_ok(open_status, "RAW open", error)) return false;
+-        if (!supported_compression(*raw, error)) return false;
+ 
+         start = Clock::now();
+         const int unpack_status = raw->unpack();
+diff --git a/engine/src/pipeline/engine.cpp b/engine/src/pipeline/engine.cpp
+index e22e159a6558ee5db5c4076398d8364f02a8b20e..9c895b822dfc8ab9432993fd0b76d12d0ba1d1a2 100644
+--- a/engine/src/pipeline/engine.cpp
++++ b/engine/src/pipeline/engine.cpp
+@@ -1742,68 +1742,90 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
+     auto started = std::chrono::steady_clock::now();
+     // tier_image may replace the tier state if preview_long_edge changed.
+     //
+-    // Memory budget for a full-resolution export. An overscan canvas widens the
+-    // picture to the whole film strip (up to ~1.5x on 135), so a full-res
+-    // export that fits the picture alone can still exhaust the device-local
+-    // heap once the rebate is added. Rather than let vkAllocateMemory fail with
+-    // VK_ERROR_OUT_OF_DEVICE_MEMORY -- which on a shared-GPU Windows box can
+-    // take the whole system down with a driver reset -- measure the peak up
+-    // front and, when it would not fit, render the export from a
+-    // proportionally smaller source. The negative and the overscan canvas both
+-    // scale off that source, and `set_source_shape` recomputes the physical
+-    // pixel pitch from the smaller edge, so the rebate stays millimetre-accurate
+-    // and only the pixel count falls. DI (cineon) is exempt: its codes are the
+-    // deliverable and must stay at the frame's own resolution.
++    // Rebuild preview-tier intermediates on demand after an export. Drop their
++    // references before trimming the unused scratch pool and sampling the heap.
+     uint32_t budget_edge = 0;
++    if (request.export_intent && !request.proof_long_edge && tier->long_edge == 0) {
++        for (const auto& preview : kTiers)
++            if (preview.long_edge != 0) session->tiers.erase(preview.name);
++        gpu->trim_pool(0);
++    }
+     if (!request.cineon && tier->long_edge == 0) {
+-        // A soft proof is only ever shown at `proof_long_edge` (≤4096), so it
+-        // never needs the full-resolution print chain: render it directly at
+-        // the proof size. This is what keeps "opening the export page" from
+-        // running the 93 MP overscan canvas -- the proof is a small preview,
+-        // and the full-res print belongs to the actual export action.
++        const uint32_t source_longest = std::max(session->source.w, session->source.h);
+         if (request.proof_long_edge > 0) {
+-            budget_edge = std::min(request.proof_long_edge,
+-                                   std::max(session->source.w, session->source.h));
++            budget_edge = std::min(request.proof_long_edge, source_longest);
+         } else {
+-            // The caller's requested long edge, if any (0 = the frame's own
+-            // resolution). It is a *request*, not a promise: the device budget
+-            // below may still cap it. The film chain carries ~8 live f32x3
+-            // intermediates and the overscan canvas widens the frame, so a
+-            // request that fits the picture alone can still tip the heap with
+-            // the rebate alongside it.
+-            const uint32_t source_longest = std::max(session->source.w, session->source.h);
+-            uint32_t requested = request.long_edge > 0
++            const uint32_t requested = request.long_edge > 0
+                 ? std::min(request.long_edge, source_longest) : source_longest;
+-            const size_t device = gpu->device_memory_bytes();
+-            if (device > 0) {
+-                // The largest long edge the heap can hold for this frame, given
+-                // its overscan canvas. Solve peak(edge) == ceiling for edge.
+-                // peak scales ~ quadratically with edge, so cap by the ratio of
+-                // a conservative full-res peak to the ceiling.
+-                uint32_t full_w = 0, full_h = 0;
+-                if (!session->pipeline->full_output_size(session->source.w, session->source.h,
+-                                                         full_w, full_h, error))
+-                    return false;
+-                const double canvas_px = double(full_w) * double(full_h);
+-                const double src_px = double(session->source.w) * double(session->source.h);
+-                // ~8 source planes + the overscan canvas + packed, 1.5x margin.
+-                const double peak = 1.5 * (12.0 * src_px * 8.0 + 12.0 * canvas_px + 4.0 * canvas_px);
+-                // Keep HALF the heap free: the shared-GPU Windows desktop is
+-                // what actually bluescreens when the heap is touched.
+-                const double ceiling = double(device) * 0.5;
+-                if (peak > ceiling && full_w > 0 && full_h > 0) {
+-                    const double scale = std::sqrt(ceiling / peak);
+-                    const uint32_t safe = std::max(1600u,
+-                        uint32_t(double(source_longest) * scale));
+-                    // The budget is the tighter of the caller's request and the
+-                    // heap's safe ceiling -- never the looser.
+-                    budget_edge = std::min(requested, safe);
+-                    gpu->trim_pool(0);
+-                } else {
+-                    budget_edge = requested;
++            budget_edge = requested;
++            const auto memory = gpu->device_memory_budget();
++            const size_t heap_budget = memory.budget ? memory.budget : gpu->device_memory_bytes();
++            const size_t available = heap_budget > memory.usage ? heap_budget - memory.usage : 0;
++            double fraction = memory.budget ? 0.80 : 0.50;
++            if (const char* value = std::getenv("SPEKTRAFILM_EXPORT_VRAM_FRACTION"); value && *value) {
++                char* end = nullptr;
++                const double parsed = std::strtod(value, &end);
++                if (end != value && !*end && parsed >= 0.50 && parsed <= 0.95) fraction = parsed;
++            }
++            constexpr double mib = 1024.0 * 1024.0;
++            const double reserve = memory.budget ? std::min(512.0 * mib, 0.25 * available) : 0.0;
++            const double ceiling = std::min(fraction * available, double(available) - reserve);
++            const char* force = std::getenv("SPEKTRAFILM_EXPORT_NO_DOWNSCALE");
++            const bool skip_budget = force && std::strcmp(force, "1") == 0;
++            uint32_t canvas_w = 0, canvas_h = 0;
++            if (!session->pipeline->full_output_size(session->source.w, session->source.h,
++                                                     canvas_w, canvas_h, error)) return false;
++            const double native_pixels = double(session->source.w) * session->source.h;
++            const double canvas_pixels = double(canvas_w) * canvas_h;
++            const auto& halation = session->params.film_render.halation;
++            const auto& grain = session->params.film_render.grain;
++            const bool halo_active = halation.active && halation.halation_amount > 0;
++            const bool overscan = session->params.film_render.overscan.active;
++            const auto peak_for = [&](uint32_t edge) {
++                const double scale = double(edge) / source_longest;
++                const double pixels = native_pixels * scale * scale;
++                const double canvas = canvas_pixels * scale * scale;
++                // The Vulkan source and cached negative prefer host-visible memory.
++                // Film and print share scratch, with extra working planes for effects.
++                // Overscan assembly and perforation/edge lighting use additional canvas planes.
++                const double edge_planes = overscan ? 24.0 * canvas : 0.0;
++                const double film = 12.0 * pixels + edge_planes +
++                    (48.0 + (halo_active ? 16.0 : 0.0) + (grain.active ? 12.0 : 0.0)) * canvas;
++                // Include the persistent packed RGBA16 plane and a separate output pack.
++                const double finish = 12.0 * pixels + (36.0 + 8.0 + 8.0) * canvas;
++                // Source-sized FIR allocations can coexist with the downstream pool,
++                // particularly when its buffer sizes differ from the resize planes.
++                const double resize = edge < source_longest
++                    ? 36.0 * native_pixels + 12.0 * pixels + 72.0 * canvas + edge_planes : 0.0;
++                return std::max({1.10 * film, 1.10 * finish, resize}) + 64.0 * mib;
++            };
++            const double requested_peak = peak_for(requested);
++            bool fits = true;
++            if (!skip_budget && heap_budget && requested_peak > ceiling) {
++                // The native-size estimate and the resize estimate have different
++                // fixed costs. Search only the smaller, monotonic branch.
++                uint32_t lo = std::min(requested, 1600u), hi = requested - 1;
++                fits = lo <= hi && peak_for(lo) <= ceiling;
++                if (fits) {
++                    while (lo < hi) {
++                        const uint32_t mid = lo + (hi - lo + 1) / 2;
++                        if (peak_for(mid) <= ceiling) lo = mid;
++                        else hi = mid - 1;
++                    }
++                    budget_edge = lo;
+                 }
+-            } else {
+-                budget_edge = requested;
++            }
++            if (request.log_export_budget) {
++                std::fprintf(stderr, "spektralab-host debug: vram_budget VK_EXT_memory_budget=%s "
++                    "heap_budget=%zu heap_usage=%zu available=%zu ceiling=%.0f estimated_peak=%.0f "
++                    "requested_edge=%u budget_edge=%u selected_peak=%.0f no_downscale=%u fits=%u\n",
++                    memory.budget ? "yes" : "no", heap_budget, memory.usage, available, ceiling,
++                    requested_peak, requested, budget_edge, peak_for(budget_edge),
++                    unsigned(skip_budget), unsigned(fits));
++            }
++            if (!fits) {
++                error = "not enough GPU memory for the minimum export size with the current settings";
++                return false;
+             }
+         }
+     }
+diff --git a/engine/src/pipeline/view.hpp b/engine/src/pipeline/view.hpp
+index 72d98d9d388b3ba82928586d132f051f95abc90a..09a1d95c4b2eb5f38c9ea7afc15553a909084250 100644
+--- a/engine/src/pipeline/view.hpp
++++ b/engine/src/pipeline/view.hpp
+@@ -12,6 +12,7 @@
+ 
+ namespace spk::view {
+ struct Request {
++    bool log_export_budget = false;
+     std::string tier = "full";
+     Json adjustments = Json::object();
+     Json geometry = Json::object();

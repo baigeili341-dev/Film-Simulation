@@ -1,0 +1,41 @@
+#version 450
+// Downscale an RGBA16-packed print in place of the float3 geometry kernel.
+// The grade kernel reads two uint32 per pixel (rg | ba, little-endian), which
+// is a different layout from the float3 the geometry resampler expects; feeding
+// one to the other blanks the picture. This kernel does the same bilinear
+// scale in the packed layout so a preview can grade the *small* print instead
+// of the full-resolution one.
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input { uint v[]; } src;
+layout(binding=1,std430) readonly buffer Meta { uint v[]; } m;   // [0]=srcW [1]=srcH [2]=dstW [3]=dstH
+layout(binding=2,std430) writeonly buffer Output { uint v[]; } dst;
+
+uint index1D(){ return gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x; }
+
+// Unpack one 16-bit channel pair back to linear floats (0..1).
+vec2 unpackRG(uint w){ return vec2(float(w&65535u), float(w>>16u)) / 65535.0; }
+vec2 unpackBA(uint w){ return vec2(float(w&65535u), float(w>>16u)) / 65535.0; }
+
+void main(){
+    uint i=index1D(); if(i>=m.v[2]*m.v[3]) return;
+    uint dx=i%m.v[2], dy=i/m.v[2];
+    // Pixel-centre UV of the destination pixel, mapped into source space.
+    vec2 uv=(vec2(dx,dy)+0.5)/vec2(m.v[2],m.v[3]);
+    vec2 f=uv*vec2(m.v[0],m.v[1])-0.5;
+    f=clamp(f,vec2(0.0),vec2(m.v[0],m.v[1])-1.0);
+    uvec2 a=uvec2(floor(f)), hi=min(a+uvec2(1),uvec2(m.v[0]-1u,m.v[1]-1u));
+    vec2 t=fract(f);
+    // Bilinear over the four neighbours, each read as rg|ba pairs.
+    uvec2 s00=a, s10=uvec2(hi.x,a.y), s01=uvec2(a.x,hi.y), s11=hi;
+    vec3 c00=vec3(unpackRG(src.v[2u*(s00.y*m.v[0]+s00.x)]), unpackBA(src.v[2u*(s00.y*m.v[0]+s00.x)+1u]).x);
+    vec3 c10=vec3(unpackRG(src.v[2u*(s10.y*m.v[0]+s10.x)]), unpackBA(src.v[2u*(s10.y*m.v[0]+s10.x)+1u]).x);
+    vec3 c01=vec3(unpackRG(src.v[2u*(s01.y*m.v[0]+s01.x)]), unpackBA(src.v[2u*(s01.y*m.v[0]+s01.x)+1u]).x);
+    vec3 c11=vec3(unpackRG(src.v[2u*(s11.y*m.v[0]+s11.x)]), unpackBA(src.v[2u*(s11.y*m.v[0]+s11.x)+1u]).x);
+    vec3 c=mix(mix(c00,c10,t.x),mix(c01,c11,t.x),t.y);
+    // Repack to the same rg|ba layout, alpha = 1 (65535).
+    uint r=uint(clamp(c.r,0.0,1.0)*65535.0+0.5);
+    uint g=uint(clamp(c.g,0.0,1.0)*65535.0+0.5);
+    uint b=uint(clamp(c.b,0.0,1.0)*65535.0+0.5);
+    dst.v[2u*i]=r | (g<<16u);
+    dst.v[2u*i+1u]=b | (65535u<<16u);
+}

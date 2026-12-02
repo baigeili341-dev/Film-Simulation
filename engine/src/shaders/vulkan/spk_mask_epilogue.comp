@@ -1,0 +1,92 @@
+#version 450
+// spk_mask_epilogue.comp -- RFC-024's virtual contrast mask, the application
+// pass (the masked print epilogue). Ported from contrast_mask.metal's
+// spk_mask_epilogue.
+//
+// Bindings: 0 = cmy, 1 = chd, 2 = base, 3 = ixs, 4 = p, 5 = coef (per-cell a,b),
+// 6 = meta (uint[7]: n,nl,W,H,row0,gw,gh), 7 = out.
+//
+// p layout: 0..2 enlarger setup gain, 3..5 1/A_ref, 6..8 pre-flash offset,
+// 9 k_lo, 10 h_lo, 11 lo_on, 12 k_hi, 13 h_hi, 14 hi_on, 15 gain limit.
+
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Cmy { float value[]; } cmy;
+layout(set = 0, binding = 1, std430) readonly buffer Chd { float value[]; } chd;
+layout(set = 0, binding = 2, std430) readonly buffer Base { float value[]; } base;
+layout(set = 0, binding = 3, std430) readonly buffer Ixs { float value[]; } ixs;
+layout(set = 0, binding = 4, std430) readonly buffer Params { float value[]; } p;
+layout(set = 0, binding = 5, std430) readonly buffer Coef { float value[]; } coef;
+layout(set = 0, binding = 6, std430) readonly buffer Meta { uint value[]; } meta;
+layout(set = 0, binding = 7, std430) writeonly buffer Output { float value[]; } out_data;
+
+const float kMaskLog2Floor = -20.0;
+
+uint spk_global_index() {
+    return gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
+}
+
+vec3 mask_image_exposure(uint i) {
+    float c0 = cmy.value[3u * i], c1 = cmy.value[3u * i + 1u], c2 = cmy.value[3u * i + 2u];
+    float a0 = 0.0, a1 = 0.0, a2 = 0.0;
+    uint nl = meta.value[1];
+    for (uint l = 0u; l < nl; ++l) {
+        float d = c0 * chd.value[3u * l] + c1 * chd.value[3u * l + 1u] + c2 * chd.value[3u * l + 2u] + base.value[l];
+        float t = exp2(-d * 3.321928094887362);
+        a0 += t * ixs.value[3u * l]; a1 += t * ixs.value[3u * l + 1u]; a2 += t * ixs.value[3u * l + 2u];
+    }
+    return vec3(a0 * p.value[0], a1 * p.value[1], a2 * p.value[2]);
+}
+
+float mask_x(vec3 a) {
+    float s = 0.0;
+    for (uint c = 0u; c < 3u; ++c) {
+        float r = max(a[c] * p.value[3u + c], 0.0);
+        s += max(log2(r), kMaskLog2Floor);
+    }
+    return s * (1.0 / 3.0);
+}
+
+float mask_g(float d, float h) { return d * h * inversesqrt(h * h + d * d); }
+
+float mask_delta(float b) {
+    float delta = 0.0;
+    if (p.value[11] != 0.0 && b < p.value[9]) {
+        float d = p.value[9] - b;
+        delta = d - mask_g(d, p.value[10]);
+    } else if (p.value[14] != 0.0 && b > p.value[12]) {
+        float d = b - p.value[12];
+        delta = mask_g(d, p.value[13]) - d;
+    }
+    float lim = p.value[15];
+    return delta * lim * inversesqrt(lim * lim + delta * delta);
+}
+
+void main() {
+    uint n = meta.value[0], W = meta.value[2], H = meta.value[3], row0 = meta.value[4];
+    uint gw = meta.value[5], gh = meta.value[6];
+    uint i = spk_global_index();
+    if (i >= n) return;
+    vec3 a = mask_image_exposure(i);
+
+    uint px = i % W, py = row0 + i / W;
+    float u = clamp((float(px) + 0.5) * float(gw) / float(W) - 0.5, 0.0, float(gw - 1u));
+    float v = clamp((float(py) + 0.5) * float(gh) / float(H) - 0.5, 0.0, float(gh - 1u));
+    uint u0 = uint(floor(u)), v0 = uint(floor(v));
+    uint u1 = min(u0 + 1u, gw - 1u), v1 = min(v0 + 1u, gh - 1u);
+    float tu = u - float(u0), tv = v - float(v0);
+    vec2 c00 = vec2(coef.value[2u * (v0 * gw + u0)], coef.value[2u * (v0 * gw + u0) + 1u]);
+    vec2 c01 = vec2(coef.value[2u * (v0 * gw + u1)], coef.value[2u * (v0 * gw + u1) + 1u]);
+    vec2 c10 = vec2(coef.value[2u * (v1 * gw + u0)], coef.value[2u * (v1 * gw + u0) + 1u]);
+    vec2 c11 = vec2(coef.value[2u * (v1 * gw + u1)], coef.value[2u * (v1 * gw + u1) + 1u]);
+    vec2 ab = mix(mix(c00, c01, tu), mix(c10, c11, tu), tv);
+
+    float b = ab.x * mask_x(a) + ab.y;
+    float k = exp2(mask_delta(b));
+    float v0e = max(k * a.x + p.value[6], 0.0) + 1e-10;
+    float v1e = max(k * a.y + p.value[7], 0.0) + 1e-10;
+    float v2e = max(k * a.z + p.value[8], 0.0) + 1e-10;
+    // Metal's log10 -> GLSL log2 with the constant log2(10).
+    out_data.value[3u * i] = log2(v0e) / 3.321928094887362;
+    out_data.value[3u * i + 1u] = log2(v1e) / 3.321928094887362;
+    out_data.value[3u * i + 2u] = log2(v2e) / 3.321928094887362;
+}

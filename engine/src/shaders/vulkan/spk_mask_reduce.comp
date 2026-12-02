@@ -1,0 +1,61 @@
+#version 450
+// spk_mask_reduce.comp -- RFC-024's virtual contrast mask, the analysis pass.
+// Ported from contrast_mask.metal's spk_mask_reduce. One thread per grid cell;
+// the mean of x over the cell's pixels.
+//
+// Bindings: 0 = cmy, 1 = chd, 2 = base, 3 = ixs, 4 = p (parameter block),
+// 5 = meta (uint[5]: W,H,gw,gh,nl), 6 = out (grid means).
+//
+// p layout: 0..2 enlarger setup gain, 3..5 1/A_ref, 6..8 pre-flash offset,
+// 9 k_lo, 10 h_lo, 11 lo_on, 12 k_hi, 13 h_hi, 14 hi_on, 15 gain limit.
+
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Cmy { float value[]; } cmy;
+layout(set = 0, binding = 1, std430) readonly buffer Chd { float value[]; } chd;
+layout(set = 0, binding = 2, std430) readonly buffer Base { float value[]; } base;
+layout(set = 0, binding = 3, std430) readonly buffer Ixs { float value[]; } ixs;
+layout(set = 0, binding = 4, std430) readonly buffer Params { float value[]; } p;
+layout(set = 0, binding = 5, std430) readonly buffer Meta { uint value[]; } meta;
+layout(set = 0, binding = 6, std430) writeonly buffer Output { float value[]; } out_data;
+
+const float kMaskLog2Floor = -20.0;
+
+uint spk_global_index() {
+    return gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
+}
+
+vec3 mask_image_exposure(uint i) {
+    float c0 = cmy.value[3u * i], c1 = cmy.value[3u * i + 1u], c2 = cmy.value[3u * i + 2u];
+    float a0 = 0.0, a1 = 0.0, a2 = 0.0;
+    uint nl = meta.value[4];
+    for (uint l = 0u; l < nl; ++l) {
+        float d = c0 * chd.value[3u * l] + c1 * chd.value[3u * l + 1u] + c2 * chd.value[3u * l + 2u] + base.value[l];
+        float t = exp2(-d * 3.321928094887362);
+        a0 += t * ixs.value[3u * l]; a1 += t * ixs.value[3u * l + 1u]; a2 += t * ixs.value[3u * l + 2u];
+    }
+    return vec3(a0 * p.value[0], a1 * p.value[1], a2 * p.value[2]);
+}
+
+float mask_x(vec3 a) {
+    float s = 0.0;
+    for (uint c = 0u; c < 3u; ++c) {
+        float r = max(a[c] * p.value[3u + c], 0.0);
+        s += max(log2(r), kMaskLog2Floor);
+    }
+    return s * (1.0 / 3.0);
+}
+
+void main() {
+    uint W = meta.value[0], H = meta.value[1], gw = meta.value[2], gh = meta.value[3];
+    uint cell = spk_global_index();
+    if (cell >= gw * gh) return;
+    uint cy = cell / gw, cx = cell % gw;
+    uint x0 = (cx * W) / gw, x1 = max(((cx + 1u) * W) / gw, x0 + 1u);
+    uint y0 = (cy * H) / gh, y1 = max(((cy + 1u) * H) / gh, y0 + 1u);
+    x1 = min(x1, W); y1 = min(y1, H);
+    float acc = 0.0;
+    for (uint y = y0; y < y1; ++y)
+        for (uint x = x0; x < x1; ++x)
+            acc += mask_x(mask_image_exposure(y * W + x));
+    out_data.value[cell] = acc / float((x1 - x0) * (y1 - y0));
+}
